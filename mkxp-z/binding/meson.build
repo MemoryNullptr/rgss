@@ -47,6 +47,19 @@ endif
 if miniffi == true
     binding_source += files('miniffi-binding.cpp')
     binding_source += files('miniffi.cpp')
+
+    # Windows API layer: what Win32API.new reaches when the game is not
+    # running on Windows (see zrpgm-win32.cpp).
+    if host_system != 'windows'
+        global_args += '-DMKXPZ_ZRPGM_WIN32'
+        binding_source += files('zrpgm-win32.cpp')
+        binding_source += custom_target('zrpgm_prelude.rb',
+            input: files('zrpgm_prelude.rb'),
+            output: 'zrpgm_prelude.rb.xxd',
+            command: [xxd_include, '___zrpgm_prelude_rb', '@INPUT@'],
+            capture: true
+        )
+    endif
 endif
 
 global_sources += binding_source

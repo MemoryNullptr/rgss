@@ -99,6 +99,9 @@ void fileIntBindingInit();
 
 #ifdef MKXPZ_MINIFFI
 void MiniFFIBindingInit();
+#ifdef MKXPZ_ZRPGM_WIN32
+void zrpgmWin32BindingInit();
+#endif
 #endif
 
 #ifdef MKXPZ_STEAM
@@ -302,7 +305,13 @@ static void mriBindingInit() {
         << ((MKXPZ_PLATFORM == MKXPZ_PLATFORM_MACOS) ? "zlib.bundle" : "zlib.so")
         << "is present and reachable by Ruby's loadpath.";
     }
-    
+
+#ifdef MKXPZ_ZRPGM_WIN32
+    // Windows layer: Win32API implementations, Windows-style paths.
+    // After everything above, because its Ruby half wraps those classes.
+    zrpgmWin32BindingInit();
+#endif
+
     // Set $stdout and its ilk accordingly on Windows
     // I regret teaching you that word
 #ifdef __WIN32__

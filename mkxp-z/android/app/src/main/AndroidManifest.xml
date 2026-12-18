@@ -7,6 +7,14 @@
     <!-- Access to vibrator -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- Saves of a bundled game are kept in Documents/ZRPGM/<package>, where
+         the player can reach them (launcher/SaveSync.java). Together with
+         requestLegacyExternalStorage below and a target SDK of 29, set where
+         the APK is linked, these give plain file access to that folder on
+         every Android version. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+
     <!-- Android TV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
@@ -41,6 +49,7 @@
         android:largeHeap="true"
         android:extractNativeLibs="true"
         android:allowBackup="true"
+        android:requestLegacyExternalStorage="true"
     >
         <!-- Main activity -->
         <activity

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="load_archive">Carregar jogo (.zip / .obb)</string>
+    <string name="import_saves">Importar saves</string>
+    <string name="export_saves">Exportar saves</string>
+    <string name="show_fps">Mostrar FPS</string>
+
+    <string name="preparing_game">Preparando o jogo…</string>
+    <string name="prepare_failed">Não foi possível preparar o jogo: %1$s</string>
+    <string name="data_missing_title">Faltam os dados do jogo</string>
+    <string name="data_missing_message">Este jogo guarda parte dos arquivos em um arquivo separado:\n\n%1$s\n\nEle veio junto com este aplicativo. Escolha esse arquivo para continuar.</string>
+    <string name="installing_data">Copiando os dados do jogo…</string>
+    <string name="choose_file">Escolher arquivo</string>
+    <string name="quit">Sair</string>
+</resources>

@@ -338,7 +338,39 @@ FileSystem::~FileSystem() {
     Debug() << "PhyFS failed to deinit.";
 }
 
+bool FileSystem::addNestedArchive(const char *filename) {
+  /* A game archive (Game.rgss3a...) that is itself inside a mounted archive.
+   * It goes in front of everything, as RGSS reads its archive before loose
+   * files. */
+  PHYSFS_File *handle = PHYSFS_openRead(filename);
+  if (!handle)
+    return false;
+  if (!PHYSFS_mountHandle(handle, filename, 0, 0)) {
+    PHYSFS_close(handle);
+    return false;
+  }
+  return true;
+}
+
 void FileSystem::addPath(const char *path, const char *mountpoint, bool reload) {
+  /* "archive!/inner/dir" mounts a ZIP and takes one of its directories as
+   * the root: a game shipped inside an APK lives under assets/. */
+  {
+    std::string spec(path);
+    size_t bang = spec.find("!/");
+    if (bang != std::string::npos) {
+      std::string archive = spec.substr(0, bang);
+      std::string root = spec.substr(bang + 2);
+      if (!PHYSFS_mount(archive.c_str(), mountpoint, 1) ||
+          (!root.empty() && !PHYSFS_setRoot(archive.c_str(), root.c_str()))) {
+        PHYSFS_ErrorCode err = PHYSFS_getLastErrorCode();
+        throw Exception(Exception::PHYSFSError, "Failed to mount %s (%s)", path, PHYSFS_getErrorByCode(err));
+      }
+      if (reload) reloadPathCache();
+      return;
+    }
+  }
+
   /* Try the normal mount first */
     int state = PHYSFS_mount(path, mountpoint, 1);
   if (!state) {
@@ -429,10 +461,44 @@ static PHYSFS_EnumerateCallbackResult cacheEnumCB(void *d, const char *origdir,
   std::string lowerCase = mixedCase;
   strTolower(lowerCase);
 
-  PHYSFS_Stat stat;
-  PHYSFS_stat(fullPath, &stat);
+  /* Directory or file? PHYSFS_stat would say, but inside an archive it reads
+   * the entry's own header from the file: one seek and one read per entry,
+   * which for a big game kept in archives on a phone's storage is most of a
+   * minute at every start. Listing costs nothing there, and only a directory
+   * has something to list. (An empty directory counts as a file here, which
+   * makes no difference to a cache of file names.) */
+  struct Probe {
+    static PHYSFS_EnumerateCallbackResult found(void *flag, const char *, const char *) {
+      *static_cast<bool *>(flag) = true;
+      return PHYSFS_ENUM_STOP;
+    }
+  };
+  /* Even that probe has a price: PhysicsFS asks every mounted place, and the
+   * game folder on a phone's shared storage takes milliseconds to answer
+   * "no such directory". A game has thousands of pictures and sounds and
+   * none of them is a directory, so names that end like a game file are
+   * taken as files without asking. */
+  static const char *const fileEndings[] = {
+      ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".ogg", ".mp3", ".wav",
+      ".mid", ".midi", ".wma", ".m4a", ".ogv", ".webm", ".mp4", ".ttf", ".otf",
+      ".ttc", ".rvdata2", ".rvdata", ".rxdata", ".rgssad", ".rgss2a", ".rgss3a",
+      ".rb", ".txt", ".ini", ".json", ".csv", ".dat", ".dll", ".exe"};
+  bool looksLikeFile = false;
+  {
+    const char *dot = strrchr(fname, '.');
+    if (dot)
+      for (size_t i = 0; i < sizeof(fileEndings) / sizeof(fileEndings[0]); i++)
+        if (!SDL_strcasecmp(dot, fileEndings[i])) {
+          looksLikeFile = true;
+          break;
+        }
+  }
 
-  if (stat.filetype == PHYSFS_FILETYPE_DIRECTORY) {
+  bool isDirectory = false;
+  if (!looksLikeFile)
+    PHYSFS_enumerate(fullPath, Probe::found, &isDirectory);
+
+  if (isDirectory) {
     /* Create a new list for this directory */
     std::vector<std::string> &list = data.p->fileLists[lowerCase];
 

@@ -8,4 +8,13 @@
     <string name="import_saves">Import save data</string>
     <string name="export_saves">Export save data</string>
     <string name="show_fps">Show FPS counter</string>
+
+    <!-- Game shipped inside the APK -->
+    <string name="preparing_game">Preparing the game…</string>
+    <string name="prepare_failed">Could not prepare the game: %1$s</string>
+    <string name="data_missing_title">Game data needed</string>
+    <string name="data_missing_message">This game keeps part of its files in a separate file:\n\n%1$s\n\nIt came together with this application. Choose it to continue.</string>
+    <string name="installing_data">Copying the game data…</string>
+    <string name="choose_file">Choose file</string>
+    <string name="quit">Quit</string>
 </resources>

@@ -547,22 +547,33 @@ void EventThread::process(RGSSThreadData &rtData)
                         setFullscreen(win, static_cast<bool>(event.user.code));
                         break;
                         
+                    /* On Android the window is the display surface: it has
+                     * one size and one place. Asking SDL to resize it only
+                     * makes SDL report the requested size back, and the game
+                     * (Graphics.resize_screen asks for this) would then be
+                     * drawn unscaled in a corner of the screen. */
                     case REQUEST_WINRESIZE :
+#ifndef __ANDROID__
                         SDL_SetWindowSize(win, event.window.data1, event.window.data2);
+#endif
                         rtData.rqWindowAdjust.clear();
                         break;
-                        
+
                     case REQUEST_WINREPOSITION :
+#ifndef __ANDROID__
                         SDL_SetWindowPosition(win, event.window.data1, event.window.data2);
+#endif
                         rtData.rqWindowAdjust.clear();
                         break;
-                        
+
                     case REQUEST_WINCENTER :
+#ifndef __ANDROID__
                         rc = SDL_GetDesktopDisplayMode(SDL_GetWindowDisplayIndex(win), &dm);
                         if (!rc)
                             SDL_SetWindowPosition(win,
                                                   (dm.w / 2) - (winW / 2),
                                                   (dm.h / 2) - (winH / 2));
+#endif
                         rtData.rqWindowAdjust.clear();
                         break;
                         

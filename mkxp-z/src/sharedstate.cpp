@@ -144,6 +144,11 @@ struct SharedStatePrivate
 		for (size_t i = 0; i < config.rtps.size(); ++i)
 			fileSystem.addPath(config.rtps[i].c_str());
 
+		/* No game archive on disk: it may be inside one of the archives just
+		 * mounted (a game packed into an APK keeps its Game.rgss3a there). */
+		if (!tmp)
+			fileSystem.addNestedArchive(archPath.c_str());
+
 		if (config.pathCache)
 			fileSystem.createPathCache();
 

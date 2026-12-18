@@ -44,9 +44,12 @@ import java.util.regex.Pattern;
 import org.libsdl.app.SDLActivity;
 import com.mkxpz.gamepad.Gamepad;
 import com.mkxpz.gamepad.GamepadConfig;
+import com.mkxpz.gamepad.NativePad;
 import com.mkxpz.launcher.SideMenu;
 import com.mkxpz.launcher.ArchiveExtractor;
 import com.mkxpz.launcher.SaveTransfer;
+import com.mkxpz.launcher.SaveSync;
+import com.mkxpz.launcher.GameBundle;
 
 public class MainActivity extends SDLActivity
 {
@@ -60,6 +63,10 @@ public class MainActivity extends SDLActivity
     // storage is deliberately not used for game assets.
     private static String GAME_PATH_DEFAULT;
     private static String GAME_PATH;
+    // Archives the engine reads the game from, one per line (see main.cpp).
+    // Empty when the game is a plain folder.
+    @SuppressWarnings("unused")
+    private static String GAME_ARCHIVES = "";
     private static String OBB_MAIN_FILENAME;
     private static boolean DEBUG = false;
 
@@ -69,6 +76,16 @@ public class MainActivity extends SDLActivity
     private static final int REQUEST_LOAD_ARCHIVE = 200;
     private static final int REQUEST_IMPORT_SAVES = 201;
     private static final int REQUEST_EXPORT_SAVES = 202;
+    private static final int REQUEST_INSTALL_DATA = 203;
+
+    // The game shipped inside this APK, or null (player for games loaded by hand).
+    private GameBundle mBundle;
+    private String mPendingDataName;
+    private boolean mPreparing = false;
+    // Copies the bundled game's saves to a folder the player can reach.
+    private volatile SaveSync mSaveSync;
+    private boolean mStorageAsked = false;
+    private boolean mAskingStorage = false;
 
     protected boolean mStarted = false;
 
@@ -86,6 +103,8 @@ public class MainActivity extends SDLActivity
 
     // In-screen gamepad
     private final Gamepad mGamepad = new Gamepad();
+    // Controls shipped with the game, or null (then the built-in gamepad is on screen)
+    private NativePad mPad;
     private boolean mGamepadInvisible = false;
 
     // Slide-out launcher menu
@@ -153,12 +172,29 @@ public class MainActivity extends SDLActivity
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
                 exportSaves(data.getData());
             }
+        } else if (requestCode == REQUEST_INSTALL_DATA) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                installPickedData(data.getData());
+            } else {
+                startBundledGame();
+            }
         }
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState)
     {
+        // Use the whole screen, the strip beside the camera cutout included.
+        // Left out, that strip makes the usable screen narrower on one side:
+        // the game is no longer centred on the glass and on-screen controls
+        // placed by percentage land further in than their designer set them.
+        if (Build.VERSION.SDK_INT >= 28) {
+            android.view.WindowManager.LayoutParams attrs = getWindow().getAttributes();
+            attrs.layoutInDisplayCutoutMode =
+                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(attrs);
+        }
+
         super.onCreate(savedInstanceState);
 
         // If SDL failed to initialize (for example a native library could not
@@ -175,6 +211,13 @@ public class MainActivity extends SDLActivity
             gameRootBase = getFilesDir();
         GAME_PATH_DEFAULT = new File(gameRootBase, "mkxp-z").getAbsolutePath();
         GAME_PATH = GAME_PATH_DEFAULT;
+
+        // An APK built for one game carries it; the game folder is then fixed.
+        mBundle = GameBundle.read(this);
+        if (mBundle != null) {
+            GAME_PATH_DEFAULT = mBundle.gameDir(this).getAbsolutePath();
+            GAME_PATH = GAME_PATH_DEFAULT;
+        }
 
         mMainHandler = new Handler(getMainLooper());
 
@@ -203,7 +246,18 @@ public class MainActivity extends SDLActivity
         mGamepad.setOnKeyUpListener(SDLActivity::onNativeKeyUp);
 
         if (mLayout != null) {
-            mGamepad.attachTo(this, mLayout);
+            // Controls shipped with the game (designed in the packager's
+            // editor) take the place of the built-in gamepad.
+            if (NativePad.isAvailable(getAssets())) {
+                mPad = NativePad.create(this);
+                if (mPad != null) {
+                    mLayout.addView(mPad, new android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+                }
+            }
+            if (mPad == null)
+                mGamepad.attachTo(this, mLayout);
         }
 
         // Setup FPS textview (a high-visibility overlay in the top-left corner).
@@ -229,12 +283,21 @@ public class MainActivity extends SDLActivity
         // Restore a previously loaded game path (survives process restarts).
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         String savedGamePath = prefs.getString(PREFS_GAME_PATH, null);
-        if (savedGamePath != null && new File(savedGamePath).isDirectory()) {
+        if (mBundle == null && savedGamePath != null && new File(savedGamePath).isDirectory()) {
             GAME_PATH = savedGamePath;
         }
 
-        // Restore the FPS overlay toggle.
-        fpsOverlayEnabled = prefs.getBoolean(PREFS_FPS_OVERLAY, false);
+        // Restore the FPS overlay toggle. The switch is in the launcher menu,
+        // which a bundled game does not have: there the overlay stays off
+        // (a value left on by an older build could never be turned off).
+        fpsOverlayEnabled = mBundle == null && prefs.getBoolean(PREFS_FPS_OVERLAY, false);
+
+        // The slide-out launcher menu belongs to the player for games loaded
+        // by hand. An APK built for one game has nothing to load, and its
+        // saves are in a shared folder already (SaveSync): no menu, so a
+        // swipe from the edge of the screen is just a touch for the game.
+        if (mBundle != null)
+            return;
 
         // Setup the slide-out game launcher menu (on top of the SDL surface).
         mSideMenu = new SideMenu(this, mLayout);
@@ -250,11 +313,39 @@ public class MainActivity extends SDLActivity
     }
 
     @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults)
+    {
+        if (requestCode == SaveSync.REQUEST_STORAGE) {
+            // Granted or not, the game starts: without the permission the
+            // saves just stay inside the application.
+            mAskingStorage = false;
+            if (!mStarted && !mPreparing)
+                startBundledGame();
+            return;
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+    }
+
+    @Override
+    protected void onPause()
+    {
+        // Leaving the screen is when a player goes looking for the save.
+        if (mSaveSync != null)
+            mSaveSync.flush();
+        super.onPause();
+    }
+
+    @Override
     protected void onStart()
     {
         super.onStart();
 
         if (!mStarted) {
+            if (mBundle != null) {
+                // This APK was built for one game: get it ready and start it.
+                if (!mPreparing && !mAskingStorage)
+                    startBundledGame();
+            } else
             // Check for main OBB file
             if (new File(OBB_MAIN_FILENAME).exists()) {
                 Log.v(TAG, "Main OBB file found, starting with main OBB mount");
@@ -769,6 +860,170 @@ public class MainActivity extends SDLActivity
 
         Matcher m = Pattern.compile("\"execName\"\\s*:\\s*\"([^\"]+)\"").matcher(sb.toString());
         return m.find() ? m.group(1) : null;
+    }
+
+    /**
+     * Starts the game shipped in this APK. The first time (and after an
+     * update) its small files are copied to the game folder; the big ones
+     * stay in the APK and in the data archives, which the engine reads in
+     * place. When a data archive is not installed yet the player is asked
+     * for it.
+     */
+    private void startBundledGame()
+    {
+        // Saves go to Documents/ZRPGM/<package>, which takes the storage
+        // permission. Asked once per run, before anything else: the answer
+        // decides where the saves are read from.
+        if (!mStorageAsked && !SaveSync.hasPermission(this)) {
+            mStorageAsked = true;
+            mAskingStorage = true;
+            SaveSync.requestPermission(this);
+            return;
+        }
+
+        List<String> missing = mBundle.missingData(this);
+        if (!missing.isEmpty()) {
+            askForData(missing.get(0));
+            return;
+        }
+
+        mPreparing = true;
+        final ProgressDialog dialog = new ProgressDialog(this);
+        dialog.setMessage(getString(R.string.preparing_game));
+        dialog.setCancelable(false);
+        dialog.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        dialog.setIndeterminate(true);
+        final Runnable showDialog = () -> { if (mPreparing) dialog.show(); };
+        // An up to date game needs no copying: do not flash a dialog for it.
+        mMainHandler.postDelayed(showDialog, 400);
+
+        new Thread(() -> {
+            String error = null;
+            try {
+                mBundle.prepare(MainActivity.this, (done, total) -> runOnUiThread(() -> {
+                    dialog.setIndeterminate(false);
+                    dialog.setMax(total);
+                    dialog.setProgress(done);
+                }));
+            } catch (IOException e) {
+                error = e.getMessage();
+            }
+
+            // The player's saves, in and out of the shared folder. Whatever
+            // goes wrong here, the game still runs with what it has.
+            if (error == null) {
+                try {
+                    SaveSync sync = new SaveSync(MainActivity.this, mBundle);
+                    sync.begin();
+                    mSaveSync = sync;
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Save folder: " + e);
+                }
+            }
+
+            final String err = error;
+            runOnUiThread(() -> {
+                mPreparing = false;
+                mMainHandler.removeCallbacks(showDialog);
+                if (dialog.isShowing())
+                    dialog.dismiss();
+
+                if (err != null) {
+                    showFatal(getString(R.string.prepare_failed, err));
+                    return;
+                }
+
+                GAME_PATH = mBundle.gameDir(MainActivity.this).getAbsolutePath();
+                GAME_ARCHIVES = mBundle.archives(MainActivity.this);
+
+                // Diagnostics switch reachable from outside the app: a file
+                // named zrpgm_trace.txt in the app's shared folder
+                // (Android/data/<package>/files) turns on the log of every
+                // exception the game's scripts raise. The game folder itself
+                // is internal storage, where nobody can put a file by hand.
+                File shared = getExternalFilesDir(null);
+                File marker = new File(GAME_PATH, "zrpgm_trace.txt");
+                try {
+                    if (shared != null && new File(shared, "zrpgm_trace.txt").exists())
+                        marker.createNewFile();
+                    else
+                        marker.delete();
+                } catch (IOException | SecurityException e) {
+                    Log.w(TAG, "Trace marker: " + e);
+                }
+                Log.i(TAG, "Game archives: " + GAME_ARCHIVES.trim().replace('\n', '|'));
+                runSDLThread();
+            });
+        }).start();
+    }
+
+    /** Asks the player for a data archive that is not installed yet. */
+    private void askForData(String name)
+    {
+        mPendingDataName = name;
+        new android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.data_missing_title)
+            .setMessage(getString(R.string.data_missing_message, name))
+            .setCancelable(false)
+            .setPositiveButton(R.string.choose_file, (d, which) -> {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                startActivityForResult(intent, REQUEST_INSTALL_DATA);
+            })
+            .setNegativeButton(R.string.quit, (d, which) -> finish())
+            .show();
+    }
+
+    /** Copies the data archive the player picked into the app's folder. */
+    private void installPickedData(Uri uri)
+    {
+        final String name = mPendingDataName;
+        final ProgressDialog dialog = new ProgressDialog(this);
+        dialog.setMessage(getString(R.string.installing_data));
+        dialog.setCancelable(false);
+        dialog.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        dialog.setIndeterminate(true);
+        dialog.show();
+
+        new Thread(() -> {
+            String error = null;
+            long size = -1;
+            try (android.content.res.AssetFileDescriptor fd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
+                if (fd != null)
+                    size = fd.getLength();
+            } catch (Exception e) {
+                size = -1;
+            }
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null)
+                    throw new IOException("Could not open the selected file");
+                mBundle.installData(MainActivity.this, name, in, size, (done, total) -> runOnUiThread(() -> {
+                    dialog.setIndeterminate(false);
+                    dialog.setMax(total);
+                    dialog.setProgress(done);
+                }));
+            } catch (IOException e) {
+                error = e.getMessage();
+            }
+
+            final String err = error;
+            runOnUiThread(() -> {
+                dialog.dismiss();
+                if (err != null)
+                    Toast.makeText(MainActivity.this, getString(R.string.prepare_failed, err), Toast.LENGTH_LONG).show();
+                startBundledGame();
+            });
+        }).start();
+    }
+
+    private void showFatal(String message)
+    {
+        new android.app.AlertDialog.Builder(this)
+            .setMessage(message)
+            .setCancelable(false)
+            .setPositiveButton(R.string.quit, (d, which) -> finish())
+            .show();
     }
 
     private void persistGamePath(String path)

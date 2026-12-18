@@ -134,7 +134,14 @@ void Config::read(int argc, char *argv[]) {
         {"winResizable", true},
         {"fullscreen", false},
         {"fixedAspectRatio", true},
+#ifdef __ANDROID__
+        // A phone always stretches the game by some odd factor (640x480 on a
+        // 720-pixel-high screen is 1.5x): without filtering, text comes out
+        // with uneven, blocky strokes. Bicubic keeps it sharp without that.
+        {"smoothScaling", 2},
+#else
         {"smoothScaling", 0},
+#endif
         {"smoothScalingDown", 0},
         {"bitmapSmoothScaling", 0},
         {"bitmapSmoothScalingDown", 0},
@@ -185,7 +192,11 @@ void Config::read(int argc, char *argv[]) {
         {"BGMTrackCount", 1},
         {"customScript", ""},
         {"pathCache", true},
-        {"useScriptNames", true},
+        // RGSS names scripts by number in error traces ("{0012}", "Section012") and
+        // games parse that; names are opt-in here.
+        {"useScriptNames", false},
+        // Windows ANSI code page the game expects (0 = guess). See zrpgm-win32.cpp.
+        {"ansiCodepage", 0},
         {"preloadScript", json::array({})},
         {"postloadScript", json::array({})},
         {"RTP", json::array({})},
@@ -319,6 +330,7 @@ try { exp } catch (...) {}
     SET_OPT_CUSTOMKEY(BGM.trackCount, BGMTrackCount, integer);
     SET_STRINGOPT(customScript, customScript);
     SET_OPT(useScriptNames, boolean);
+    SET_OPT(ansiCodepage, integer);
     SET_OPT(dumpAtlas, boolean);
     
     fillStringVec(opts["preloadScript"], preloadScripts);

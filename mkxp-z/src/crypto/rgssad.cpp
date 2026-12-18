@@ -152,6 +152,11 @@ RGSS_ioRead(PHYSFS_Io *self, void *buffer, PHYSFS_uint64 len)
 	uint64_t toRead = std::min<uint64_t>(entry->data.size - entry->currentOffset, len);
 	uint64_t offs = entry->currentOffset;
 
+	/* At the end of the entry there is nothing to read; do not touch the
+	 * caller's buffer nor the cipher state. */
+	if (toRead == 0)
+		return 0;
+
 	io->seek(io, entry->data.offset + offs);
 
 	/* We divide up the bytes to be read in 3 categories:
@@ -246,7 +251,12 @@ RGSS_ioSeek(PHYSFS_Io *self, PHYSFS_uint64 offset)
 	if (offset == entry->currentOffset)
 		return 1;
 
-	if (offset > entry->data.size-1)
+	/* The end of the entry is a valid place to be (nothing is left to read
+	 * there). Refusing it broke every reader that measures a file by
+	 * seeking to its end: SDL_image's WebP loader got -1 for the size and
+	 * failed with "Failed to allocate enough buffer for WEBP", so a WebP
+	 * picture inside the game archive could not be opened. */
+	if (offset > entry->data.size)
 		return 0;
 
 	/* If rewinding, we need to rewind to begining */

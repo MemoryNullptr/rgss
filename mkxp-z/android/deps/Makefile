@@ -142,8 +142,14 @@ ifeq ($(shell test $(API) -lt 26; echo $$?),0)
 	CONFIGURE_ARGS += ac_cv_header_pwd_h=no ac_cv_header_langinfo_h=no
 endif
 
+# Cross-compiling Ruby needs a Ruby that runs on the build machine. Name it
+# explicitly: once an ABI is built, its own (Android) ruby sits in a directory
+# that vars.sh puts on PATH, and configure would pick that one up instead.
+BASERUBY ?= $(shell PATH=/usr/local/bin:/usr/bin:/bin command -v ruby)
+
 # Ruby configure arguments
 RUBY_CONFIGURE_ARGS := \
+	--with-baseruby=$(BASERUBY) \
 	--enable-shared \
 	--disable-install-doc \
 	--disable-rubygems \
@@ -251,10 +257,14 @@ $(LIBDIR)/libSDL2.so: SDL2/CMakeLists.txt
 
 # ---------------------------------------------------------------------------
 # SDL2_image (CMake, shared)
+# WebP is on, built into the library: a game packed for Android may carry
+# its pictures as WebP under their original names (the loader goes by the
+# content of the file, not by its name), which is what makes a big game fit.
 # ---------------------------------------------------------------------------
 $(LIBDIR)/libSDL2_image.so: SDL2_image/CMakeLists.txt $(LIBDIR)/libSDL2.so
 	cd SDL2_image && rm -rf cmakebuild && mkdir -p cmakebuild && cd cmakebuild && \
-	$(CMAKE) -DBUILD_SHARED_LIBS=on -DSDL2IMAGE_VENDORED=on -DSDL2IMAGE_JXL=off -DSDL2IMAGE_SAMPLES=off && \
+	$(CMAKE) -DBUILD_SHARED_LIBS=on -DSDL2IMAGE_VENDORED=on -DSDL2IMAGE_JXL=off -DSDL2IMAGE_SAMPLES=off \
+		-DSDL2IMAGE_WEBP=on -DSDL2IMAGE_WEBP_SHARED=off && \
 	$(MAKE) -j$(NPROC) && $(MAKE) install
 
 # ---------------------------------------------------------------------------
@@ -299,13 +309,15 @@ $(LIBDIR)/libopenal.so: openal/CMakeLists.txt
 # ---------------------------------------------------------------------------
 # OpenSSL (shared)
 # ---------------------------------------------------------------------------
-$(LIBDIR)/libssl.so: openssl/Makefile
-	cd openssl && $(MAKE) -j$(NPROC) && $(MAKE) install_sw
-
-openssl/Makefile: openssl/Configure
-	cd openssl && CFLAGS="-Wno-macro-redefined" ./Configure $(OPENSSL_TARGET) \
+# OpenSSL builds in its source tree and its Makefile remembers the target and
+# the prefix it was configured for. Configure again for every ABI, otherwise
+# the second ABI reuses the first one's build and gets no libssl at all.
+$(LIBDIR)/libssl.so: openssl/Configure
+	cd openssl && ($(MAKE) distclean >/dev/null 2>&1 || true) && \
+	CFLAGS="-Wno-macro-redefined" ./Configure $(OPENSSL_TARGET) \
 		shared -D__ANDROID_API__=$(API) \
-		--prefix="$(BUILD_PREFIX)" --openssldir="$(BUILD_PREFIX)"
+		--prefix="$(BUILD_PREFIX)" --openssldir="$(BUILD_PREFIX)" && \
+	$(MAKE) -j$(NPROC) && $(MAKE) install_sw
 
 # ---------------------------------------------------------------------------
 # Ruby (autotools, shared)

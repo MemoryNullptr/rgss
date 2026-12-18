@@ -56,6 +56,7 @@ public class SideMenu
     private View mHandle;
     private TextView mGamePathView;
     private Switch mFpsToggle;
+    private Button mLoadArchive;
 
     private final int mPanelWidth;
     private final int mHandleWidth;
@@ -122,6 +123,13 @@ public class SideMenu
             mGamePathView.setText("Game folder:\n" + path);
     }
 
+    /** An APK built for one game has nothing to load by hand. */
+    public void setLoadArchiveVisible(boolean visible)
+    {
+        if (mLoadArchive != null)
+            mLoadArchive.setVisibility(visible ? View.VISIBLE : View.GONE);
+    }
+
     public boolean isOpen()
     {
         return mOpen;
@@ -163,6 +171,7 @@ public class SideMenu
         mPanel.addView(mGamePathView);
 
         Button loadArchive = new Button(mContext);
+        mLoadArchive = loadArchive;
         loadArchive.setText(R.string.load_archive);
         loadArchive.setAllCaps(true);
         LinearLayout.LayoutParams loadLp = new LinearLayout.LayoutParams(

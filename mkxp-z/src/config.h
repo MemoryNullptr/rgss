@@ -108,6 +108,7 @@ struct Config {
     } BGM;
     
     bool useScriptNames;
+    int ansiCodepage;
     
     std::string customScript;
     

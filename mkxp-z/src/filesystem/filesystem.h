@@ -39,7 +39,11 @@ public:
 	           bool allowSymlinks);
 	~FileSystem();
 
+	/* 'path' is a directory, an archive, or "archive!/dir/inside/it" */
 	void addPath(const char *path, const char *mountpoint = 0, bool reload = false);
+	/* Mounts an archive that is a file of an already mounted one.
+	 * Returns false when there is no such file. */
+	bool addNestedArchive(const char *filename);
     void removePath(const char *path, bool reload = false);
 
 	/* Call these after the last 'addPath()' */

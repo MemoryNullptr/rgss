@@ -8,6 +8,11 @@
 #include "miniffi.h"
 #include "binding-util.h"
 
+#ifdef MKXPZ_ZRPGM_WIN32
+#include <string>
+#include "zrpgm-win32.h"
+#endif
+
 #if RAPI_MAJOR >= 2
 #include <ruby/thread.h>
 #endif
@@ -51,6 +56,35 @@ RB_METHOD_GUARD(MiniFFI_initialize) {
     rb_scan_args(argc, argv, "22", &libname, &func, &imports, &exports);
     SafeStringValue(libname);
     SafeStringValue(func);
+#ifdef MKXPZ_ZRPGM_WIN32
+    /* Outside Windows the DLL names mean nothing to the system. The Windows
+     * layer answers them; a DLL it does not know may still have a native
+     * replacement shipped next to the engine as lib<name>.so. */
+    void *hlib = 0;
+    void *hfunc = 0;
+    bool layered = false;
+    {
+        ZrpgmWin32Resolution res;
+        zrpgmWin32Resolve(StringValueCStr(libname), StringValueCStr(func), res);
+        if (res.kind == ZW32_FOREIGN_STUB) {
+            std::string so = "lib" + res.dll + ".so";
+            hlib = SDL_LoadObject(so.c_str());
+            hfunc = MiniFFI_GetFunctionHandle(hlib, RSTRING_PTR(func));
+            if (hlib && !hfunc) {
+                SDL_UnloadObject(hlib);
+                hlib = 0;
+            }
+        }
+        if (!hfunc) {
+            hfunc = (void *)res.fn;
+            layered = true;
+            if (res.kind != ZW32_IMPLEMENTED)
+                zrpgmWin32ReportMissing(res.dll, StringValueCStr(func));
+        }
+    }
+    setPrivateData(self, hlib);
+    rb_iv_set(self, "_zw32", layered ? Qtrue : Qfalse);
+#else
 #ifdef __APPLE__
     void *hlib = SDL_LoadObject(mkxp_fs::normalizePath(RSTRING_PTR(libname), 1, 1).c_str());
 #else
@@ -58,6 +92,7 @@ RB_METHOD_GUARD(MiniFFI_initialize) {
 #endif
     setPrivateData(self, hlib);
     void *hfunc = MiniFFI_GetFunctionHandle(hlib, RSTRING_PTR(func));
+#endif
 #ifdef __WIN32__
     if (hlib && !hfunc) {
         VALUE func_a = rb_str_new3(func);
@@ -221,7 +256,9 @@ RB_METHOD_GUARD(MiniFFI_call) {
                     lParam = RB2MVAL(str);
                 } else {
                     StringValue(str);
-                    rb_str_modify(str);
+                    /* A frozen string can only be meant as input. */
+                    if (!OBJ_FROZEN(str))
+                        rb_str_modify(str);
                     lParam = (mffi_value)RSTRING_PTR(str);
                 }
                 break;
@@ -248,7 +285,26 @@ RB_METHOD_GUARD(MiniFFI_call) {
 #else
     mffi_value ret = miniffi_call_intern(ApiFunction, &param, nimport);
 #endif
-    
+
+#ifdef MKXPZ_ZRPGM_WIN32
+    /* The Windows layer answers the way a 32-bit Windows would: integers
+     * are signed 32-bit values, addresses fit in 31 bits. */
+    if (RTEST(rb_iv_get(self, "_zw32"))) {
+        switch (FIX2INT(own_exports)) {
+            case _T_NUMBER:
+            case _T_INTEGER:
+                return LONG2NUM((long)ret);
+            case _T_POINTER:
+                return ret ? rb_utf8_str_new_cstr((char *)ret) : Qnil;
+            case _T_BOOL:
+                return rb_bool_new(ret);
+            case _T_VOID:
+            default:
+                return INT2FIX(0);
+        }
+    }
+#endif
+
     switch (FIX2INT(own_exports)) {
         case _T_NUMBER:
         case _T_INTEGER:

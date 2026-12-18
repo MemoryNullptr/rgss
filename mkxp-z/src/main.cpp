@@ -308,6 +308,39 @@ int main(int argc, char *argv[]) {
     conf.read(argc, argv);
 
 #ifdef __ANDROID__
+    {
+        /* Archives that hold the game's files, one per line, chosen by the
+         * Java wrapper: the APK itself ("base.apk!/assets/game") and data
+         * files installed next to it. They are read in place, never
+         * extracted. Absent in wrappers that do not know about it. */
+        JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
+        jobject activity = (jobject)SDL_AndroidGetActivity();
+        jclass cls = env->GetObjectClass(activity);
+        jfieldID fid = env->GetStaticFieldID(cls, "GAME_ARCHIVES", "Ljava/lang/String;");
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        if (fid) {
+            jstring jlist = (jstring)env->GetStaticObjectField(cls, fid);
+            if (jlist) {
+                const char *list = env->GetStringUTFChars(jlist, 0);
+                std::string all(list ? list : "");
+                env->ReleaseStringUTFChars(jlist, list);
+                env->DeleteLocalRef(jlist);
+                size_t pos = 0;
+                while (pos < all.size()) {
+                    size_t end = all.find('\n', pos);
+                    if (end == std::string::npos)
+                        end = all.size();
+                    if (end > pos)
+                        conf.rtps.push_back(all.substr(pos, end - pos));
+                    pos = end + 1;
+                }
+            }
+        }
+        env->DeleteLocalRef(cls);
+        env->DeleteLocalRef(activity);
+    }
+
     /* The config may point at a different game folder (for example when the
      * actual game lives in an OBB or a subdirectory). Make sure it exists. */
     if (!conf.gameFolder.empty()) {

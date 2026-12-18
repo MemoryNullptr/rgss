@@ -62,7 +62,9 @@ public:
 	~Debug()
 	{
 #ifdef __ANDROID__
-		__android_log_write(ANDROID_LOG_DEBUG, "mkxp", buf.str().c_str());
+		/* INFO, not DEBUG: retail phones drop debug-level lines of apps that
+		 * are not debuggable, and these are the only trace of a script error. */
+		__android_log_write(ANDROID_LOG_INFO, "mkxp", buf.str().c_str());
 #else
 		std::cerr << buf.str() << std::endl;
 #endif

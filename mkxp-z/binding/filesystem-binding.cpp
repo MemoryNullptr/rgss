@@ -237,6 +237,22 @@ static VALUE customProc(VALUE arg, VALUE proc) {
 
 RB_METHOD(_marshalLoad) {
     RB_UNUSED_PARAM;
+
+    /* RGSS3 runs Ruby 1.9, where Marshal already knows about encodings: a
+     * string saved without one is binary, and scripts count on that (they
+     * cut encrypted or packed data by byte). Tagging it UTF-8 makes the same
+     * code cut by character and corrupts the data. Only the formats written
+     * by Ruby 1.8 (RGSS1 and RGSS2) need their strings tagged. */
+    if (rgssVer >= 3) {
+        VALUE marshal = rb_const_get(rb_cObject, rb_intern("Marshal"));
+#if RAPI_FULL >= 270
+        return rb_funcallv_kw(marshal, rb_intern("_mkxp_load_alias"), argc, argv,
+                              rb_keyword_given_p());
+#else
+        return rb_funcall2(marshal, rb_intern("_mkxp_load_alias"), argc, argv);
+#endif
+    }
+
 #if RAPI_FULL < 270
     VALUE port, proc = Qnil;
     rb_get_args(argc, argv, "o|o", &port, &proc RB_ARG_END);
