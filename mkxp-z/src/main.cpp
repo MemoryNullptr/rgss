@@ -66,6 +66,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #ifdef __ANDROID__
 #include <jni.h>
 #include <stdlib.h>
+#include "util/android-jni.h"
 #endif
 
 #ifdef MKXPZ_STEAM
@@ -278,20 +279,28 @@ int main(int argc, char *argv[]) {
         /* The Java wrapper decides where the game files live (the app's own
          * external files directory, or a mounted OBB), and exposes that path
          * via a static GAME_PATH field on MainActivity. */
-        JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
-        jobject activity = (jobject)SDL_AndroidGetActivity();
-        jclass cls = env->GetObjectClass(activity);
+        AndroidJni::init();
+        JNIEnv *env = AndroidJni::env();
+        jclass cls = AndroidJni::activityClass();
+        if (!env || !cls) {
+            showInitError("Could not reach the Android activity");
+            SDL_Quit();
+            return 0;
+        }
         jfieldID fIDGamePath = env->GetStaticFieldID(cls, "GAME_PATH", "Ljava/lang/String;");
-        jstring strJGamePath = (jstring)env->GetStaticObjectField(cls, fIDGamePath);
-        const char *cGamePath = env->GetStringUTFChars(strJGamePath, 0);
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        jstring strJGamePath = fIDGamePath ? (jstring)env->GetStaticObjectField(cls, fIDGamePath) : 0;
+        const char *cGamePath = strJGamePath ? env->GetStringUTFChars(strJGamePath, 0) : 0;
 
-        if (!mkxp_fs::directoryExists(cGamePath)) {
+        if (!cGamePath || !mkxp_fs::directoryExists(cGamePath)) {
             char buf[256];
-            snprintf(buf, sizeof(buf), "Failed to set current directory to %s", cGamePath);
+            snprintf(buf, sizeof(buf), "Failed to set current directory to %s", cGamePath ? cGamePath : "(none)");
             showInitError(std::string(buf));
-            env->ReleaseStringUTFChars(strJGamePath, cGamePath);
-            env->DeleteLocalRef(strJGamePath);
-            env->DeleteLocalRef(cls);
+            if (cGamePath)
+                env->ReleaseStringUTFChars(strJGamePath, cGamePath);
+            if (strJGamePath)
+                env->DeleteLocalRef(strJGamePath);
             SDL_Quit();
             return 0;
         }
@@ -299,7 +308,6 @@ int main(int argc, char *argv[]) {
 
         env->ReleaseStringUTFChars(strJGamePath, cGamePath);
         env->DeleteLocalRef(strJGamePath);
-        env->DeleteLocalRef(cls);
     }
 #endif
 
@@ -313,9 +321,8 @@ int main(int argc, char *argv[]) {
          * Java wrapper: the APK itself ("base.apk!/assets/game") and data
          * files installed next to it. They are read in place, never
          * extracted. Absent in wrappers that do not know about it. */
-        JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
-        jobject activity = (jobject)SDL_AndroidGetActivity();
-        jclass cls = env->GetObjectClass(activity);
+        JNIEnv *env = AndroidJni::env();
+        jclass cls = AndroidJni::activityClass();
         jfieldID fid = env->GetStaticFieldID(cls, "GAME_ARCHIVES", "Ljava/lang/String;");
         if (env->ExceptionCheck())
             env->ExceptionClear();
@@ -337,8 +344,6 @@ int main(int argc, char *argv[]) {
                 }
             }
         }
-        env->DeleteLocalRef(cls);
-        env->DeleteLocalRef(activity);
     }
 
     /* The config may point at a different game folder (for example when the

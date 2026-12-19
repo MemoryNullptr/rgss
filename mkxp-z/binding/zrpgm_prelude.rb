@@ -249,6 +249,21 @@ if File.exist?("zrpgm_trace.txt")
       ZRPGM.log(line)
     end)
     ZRPGM::TRACE.enable
+    # On Android, a call into Java that failed: the method of the engine it
+    # happened in, whether a fiber was running, and where the script called
+    # it from. Every method written in C passes here, so this is slow.
+    root = (Fiber.current rescue nil)
+    ZRPGM.const_set(:JAVA_TRACE, TracePoint.new(:c_return) do |tp|
+      next unless ZRPGM.java_failed?
+      fiber = (Fiber.current rescue nil)
+      line = "[trace] a call into Java failed in ".b
+      line << tp.defined_class.to_s.b << "#" << tp.method_id.to_s.b
+      line << " (inside a fiber)" unless fiber.equal?(root)
+      line << " @ " << tp.path.to_s.b << ":" << tp.lineno.to_s
+      ((caller(2, 3) rescue nil) || []).each { |frame| line << " < " << frame.to_s.b }
+      ZRPGM.log(line)
+    end)
+    ZRPGM::JAVA_TRACE.enable
     ZRPGM.log("[zrpgm] exception trace is on (zrpgm_trace.txt)")
   rescue Exception => e
     ZRPGM.log("[zrpgm] trace: #{e.class}")

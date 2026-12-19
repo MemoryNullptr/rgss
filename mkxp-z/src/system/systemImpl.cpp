@@ -13,6 +13,7 @@
 #elif defined(__ANDROID__)
 #include <SDL.h>
 #include <jni.h>
+#include "util/android-jni.h"
 #else
 #include <locale>
 #endif
@@ -31,20 +32,25 @@ std::string systemImpl::getSystemLanguage() {
 #elif defined(__ANDROID__)
     // Locale information is provided by the Java wrapper (MainActivity),
     // which exposes a static getSystemLanguage() method.
-    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
-    jobject activity = (jobject)SDL_AndroidGetActivity();
-    jclass cls = env->GetObjectClass(activity);
+    // The call can fail (see util/android-jni.h); the buffer is static, so
+    // the answer of an earlier call stands in that case.
+    JNIEnv *env = AndroidJni::env();
+    jclass cls = AndroidJni::activityClass();
 
-    jmethodID mid = env->GetStaticMethodID(cls, "getSystemLanguage", "()Ljava/lang/String;");
-    jstring jLocale = (jstring)env->CallStaticObjectMethod(cls, mid);
+    jmethodID mid = (env && cls) ? env->GetStaticMethodID(cls, "getSystemLanguage", "()Ljava/lang/String;") : 0;
+    jstring jLocale = mid ? (jstring)env->CallStaticObjectMethod(cls, mid) : 0;
+    AndroidJni::dropPendingException("getSystemLanguage");
 
-    const char *cLocale = env->GetStringUTFChars(jLocale, 0);
-    strncpy(buf, cLocale, sizeof(buf) - 1);
-
-    env->ReleaseStringUTFChars(jLocale, cLocale);
-    env->DeleteLocalRef(jLocale);
-    env->DeleteLocalRef(cls);
-    env->DeleteLocalRef(activity);
+    if (jLocale) {
+        const char *cLocale = env->GetStringUTFChars(jLocale, 0);
+        if (cLocale) {
+            strncpy(buf, cLocale, sizeof(buf) - 1);
+            env->ReleaseStringUTFChars(jLocale, cLocale);
+        }
+        env->DeleteLocalRef(jLocale);
+    }
+    if (!buf[0])
+        strncpy(buf, "en_US", sizeof(buf) - 1);
 #else
     strncpy(buf, std::locale("").name().c_str(), sizeof(buf));
 #endif

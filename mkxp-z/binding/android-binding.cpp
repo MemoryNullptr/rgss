@@ -26,6 +26,8 @@
 #include <SDL.h>
 #include <jni.h>
 
+#include "util/android-jni.h"
+
 RB_METHOD(androidDeviceInfo)
 {
 	RB_UNUSED_PARAM;
@@ -100,16 +102,14 @@ RB_METHOD(androidHasVibrator)
 {
 	RB_UNUSED_PARAM;
 
-	JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
-	jobject activity = (jobject)SDL_AndroidGetActivity();
-	jclass cls = env->GetObjectClass(activity);
+	/* These calls can fail (see util/android-jni.h): the answer is then "no". */
+	JNIEnv *env = AndroidJni::env();
+	jclass cls = AndroidJni::activityClass();
 
-	jmethodID mID = env->GetStaticMethodID(cls, "hasVibrator", "()Z");
-	SDL_assert(mID != 0);
-	jboolean hasVibrator = (jboolean)env->CallStaticBooleanMethod(cls, mID);
-
-	env->DeleteLocalRef(cls);
-	env->DeleteLocalRef(activity);
+	jmethodID mID = (env && cls) ? env->GetStaticMethodID(cls, "hasVibrator", "()Z") : 0;
+	jboolean hasVibrator = mID ? (jboolean)env->CallStaticBooleanMethod(cls, mID) : JNI_FALSE;
+	if (AndroidJni::dropPendingException("hasVibrator"))
+		hasVibrator = JNI_FALSE;
 
 	return rb_bool_new(hasVibrator);
 }
@@ -121,16 +121,13 @@ RB_METHOD(androidVibrate)
 	int duration;
 	rb_get_args(argc, argv, "i", &duration RB_ARG_END);
 
-	JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
-	jobject activity = (jobject)SDL_AndroidGetActivity();
-	jclass cls = env->GetObjectClass(activity);
+	JNIEnv *env = AndroidJni::env();
+	jclass cls = AndroidJni::activityClass();
 
-	jmethodID mID = env->GetStaticMethodID(cls, "vibrate", "(I)V");
-	SDL_assert(mID != 0);
-	env->CallStaticVoidMethod(cls, mID, (jint)duration);
-
-	env->DeleteLocalRef(cls);
-	env->DeleteLocalRef(activity);
+	jmethodID mID = (env && cls) ? env->GetStaticMethodID(cls, "vibrate", "(I)V") : 0;
+	if (mID)
+		env->CallStaticVoidMethod(cls, mID, (jint)duration);
+	AndroidJni::dropPendingException("vibrate");
 
 	return Qnil;
 }
@@ -139,16 +136,13 @@ RB_METHOD(androidVibrateStop)
 {
 	RB_UNUSED_PARAM;
 
-	JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
-	jobject activity = (jobject)SDL_AndroidGetActivity();
-	jclass cls = env->GetObjectClass(activity);
+	JNIEnv *env = AndroidJni::env();
+	jclass cls = AndroidJni::activityClass();
 
-	jmethodID mID = env->GetStaticMethodID(cls, "vibrateStop", "()V");
-	SDL_assert(mID != 0);
-	env->CallStaticVoidMethod(cls, mID);
-
-	env->DeleteLocalRef(cls);
-	env->DeleteLocalRef(activity);
+	jmethodID mID = (env && cls) ? env->GetStaticMethodID(cls, "vibrateStop", "()V") : 0;
+	if (mID)
+		env->CallStaticVoidMethod(cls, mID);
+	AndroidJni::dropPendingException("vibrateStop");
 
 	return Qnil;
 }
@@ -157,16 +151,17 @@ RB_METHOD(androidInMultiWindow)
 {
 	RB_UNUSED_PARAM;
 
-	JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
-	jobject activity = (jobject)SDL_AndroidGetActivity();
-	jclass cls = env->GetObjectClass(activity);
+	JNIEnv *env = AndroidJni::env();
+	jclass cls = AndroidJni::activityClass();
+	jobject activity = (env && cls) ? (jobject)SDL_AndroidGetActivity() : 0;
 
-	jmethodID mID = env->GetStaticMethodID(cls, "inMultiWindow", "(Landroid/app/Activity;)Z");
-	SDL_assert(mID != 0);
-	jboolean winMode = (jboolean)env->CallStaticBooleanMethod(cls, mID, activity);
+	jmethodID mID = activity ? env->GetStaticMethodID(cls, "inMultiWindow", "(Landroid/app/Activity;)Z") : 0;
+	jboolean winMode = mID ? (jboolean)env->CallStaticBooleanMethod(cls, mID, activity) : JNI_FALSE;
+	if (AndroidJni::dropPendingException("inMultiWindow"))
+		winMode = JNI_FALSE;
 
-	env->DeleteLocalRef(cls);
-	env->DeleteLocalRef(activity);
+	if (activity)
+		env->DeleteLocalRef(activity);
 
 	return rb_bool_new(winMode);
 }

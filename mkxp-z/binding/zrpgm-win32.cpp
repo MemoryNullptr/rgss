@@ -64,6 +64,9 @@
 #include <unistd.h>
 
 #ifndef ZRPGM_WIN32_STANDALONE
+#ifdef __ANDROID__
+#include "util/android-jni.h"
+#endif
 #include "binding-util.h"
 #include "config.h"
 #include "debugwriter.h"
@@ -149,6 +152,16 @@ static void logLine(const std::string &line) {
 	Debug() << line;
 #else
 	fprintf(stderr, "%s\n", line.c_str());
+#endif
+}
+
+/* After anything that reaches Java on Android (message box, clipboard, links,
+ * locale): the call can fail there and leave an exception pending. */
+static void javaCallDone(const char *what) {
+#if defined(__ANDROID__) && !defined(ZRPGM_WIN32_STANDALONE)
+	AndroidJni::dropPendingException(what);
+#else
+	(void)what;
 #endif
 }
 
@@ -361,6 +374,7 @@ static unsigned detectAcp() {
 #ifndef ZRPGM_WIN32_STANDALONE
 	if (l.empty()) {
 		SDL_Locale *locales = SDL_GetPreferredLocales();
+		javaCallDone("locale");
 		if (locales) {
 			if (locales[0].language)
 				l = locales[0].language;
@@ -2262,6 +2276,7 @@ static V showMessageBox(const std::string &text, const std::string &caption,
 	logLine("[win32] MessageBox: " + caption + ": " + text);
 	if (SDL_ShowMessageBox(&data, &hit) < 0 || hit <= 0)
 		hit = sets[kind][0].id;
+	javaCallDone("MessageBox");
 	return R(hit);
 }
 
@@ -2285,7 +2300,9 @@ ZW_FN(u32_IsClipboardFormatAvailable) {
 	uint32_t format = U(a0);
 	if (format != 1 && format != 13)
 		return 0;
-	return SDL_HasClipboardText() ? 1 : 0;
+	bool has = SDL_HasClipboardText() == SDL_TRUE;
+	javaCallDone("clipboard");
+	return has ? 1 : 0;
 }
 
 ZW_FN(u32_GetClipboardData) {
@@ -2293,6 +2310,7 @@ ZW_FN(u32_GetClipboardData) {
 	if (format != 1 && format != 13)
 		return 0;
 	char *text = SDL_GetClipboardText();
+	javaCallDone("clipboard");
 	if (!text)
 		return 0;
 	std::string s = text;
@@ -2313,11 +2331,13 @@ ZW_FN(u32_SetClipboardData) {
 	                    ? wideToUtf8((const uint16_t *)data, wideLen((const uint16_t *)data))
 	                    : ansiToUtf8((const char *)data);
 	SDL_SetClipboardText(s.c_str());
+	javaCallDone("clipboard");
 	return a1;
 }
 
 ZW_FN(u32_EmptyClipboard) {
 	SDL_SetClipboardText("");
+	javaCallDone("clipboard");
 	return 1;
 }
 
@@ -2336,6 +2356,7 @@ static V shellOpen(const std::string &target) {
 	if (target.compare(0, 7, "http://") == 0 || target.compare(0, 8, "https://") == 0 ||
 	    target.compare(0, 7, "mailto:") == 0) {
 		SDL_OpenURL(target.c_str());
+		javaCallDone("link");
 		return 33; /* above 32 = worked */
 	}
 	lastError = ERR_FILE_NOT_FOUND;
@@ -3146,6 +3167,19 @@ static VALUE zrpgmLog(VALUE self, VALUE text) {
 	return Qnil;
 }
 
+/* True if a call into Java left an exception pending on this thread (and
+ * clears it). For the trace in zrpgm_prelude.rb; always false off Android. */
+static VALUE zrpgmJavaFailed(VALUE self) {
+#ifdef __ANDROID__
+	JNIEnv *env = AndroidJni::env();
+	if (env && env->ExceptionCheck()) {
+		env->ExceptionClear();
+		return Qtrue;
+	}
+#endif
+	return Qfalse;
+}
+
 static VALUE zrpgmReportMissing(VALUE self, VALUE dll, VALUE func) {
 	StringValue(dll);
 	StringValue(func);
@@ -3172,6 +3206,7 @@ void zrpgmWin32BindingInit() {
 	rb_define_module_function(mod, "add_font", RUBY_METHOD_FUNC(zrpgmAddFont), 1);
 	rb_define_module_function(mod, "log", RUBY_METHOD_FUNC(zrpgmLog), 1);
 	rb_define_module_function(mod, "report_missing", RUBY_METHOD_FUNC(zrpgmReportMissing), 2);
+	rb_define_module_function(mod, "java_failed?", RUBY_METHOD_FUNC(zrpgmJavaFailed), 0);
 
 	int state = 0;
 	VALUE code = rb_utf8_str_new((const char *)___zrpgm_prelude_rb, ___zrpgm_prelude_rb_len);

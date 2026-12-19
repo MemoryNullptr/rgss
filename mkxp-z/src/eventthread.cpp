@@ -30,7 +30,10 @@
 
 #ifdef __ANDROID__
 #include <SDL_system.h>
+#include <SDL_atomic.h>
+#include <android/log.h>
 #include <jni.h>
+#include "util/android-jni.h"
 #endif
 
 #include <al.h>
@@ -89,36 +92,94 @@ initALCFunctions(ALCdevice *alcDev)
 #define HAVE_ALC_DEVICE_PAUSE alc.DevicePause
 
 #ifdef __ANDROID__
+/* See util/android-jni.h for why the class is looked up once and kept. */
+static jclass androidActivityClass = 0;
+static jfieldID androidFpsField = 0;
+static SDL_atomic_t androidPendingReports;
+
+JNIEnv *AndroidJni::env()
+{
+    return (JNIEnv *)SDL_AndroidGetJNIEnv();
+}
+
+jclass AndroidJni::activityClass()
+{
+    return (jclass)SDL_AtomicGetPtr((void **)&androidActivityClass);
+}
+
+bool AndroidJni::dropPendingException(const char *where)
+{
+    JNIEnv *env = AndroidJni::env();
+    if (!env || !env->ExceptionCheck())
+        return false;
+
+    if (SDL_AtomicAdd(&androidPendingReports, 1) < 8) {
+        __android_log_print(ANDROID_LOG_WARN, "mkxp",
+                            "[jni] a Java exception was pending (%s); cleared", where);
+        env->ExceptionDescribe();
+    }
+    env->ExceptionClear();
+    return true;
+}
+
+void AndroidJni::init()
+{
+    if (AndroidJni::activityClass())
+        return;
+
+    JNIEnv *env = AndroidJni::env();
+    if (!env)
+        return;
+
+    jobject activity = (jobject)SDL_AndroidGetActivity();
+    if (!activity) {
+        AndroidJni::dropPendingException("activity");
+        return;
+    }
+
+    jclass cls = env->GetObjectClass(activity);
+    env->DeleteLocalRef(activity);
+    if (!cls)
+        return;
+
+    /* Absent in wrappers that have no FPS overlay. */
+    androidFpsField = env->GetStaticFieldID(cls, "fpsOverlayEnabled", "Z");
+    if (env->ExceptionCheck())
+        env->ExceptionClear();
+
+    jclass kept = (jclass)env->NewGlobalRef(cls);
+    env->DeleteLocalRef(cls);
+    SDL_AtomicSetPtr((void **)&androidActivityClass, kept);
+}
+
 /* Invokes a `static void` method on the Java activity class. The Java wrapper
- * uses this to drive the FPS overlay (MainActivity.updateFPSText). */
+ * uses this to drive the FPS overlay (MainActivity.updateFPSText). Only for
+ * the event thread. */
 static void androidCallStaticVoid(const char *name, const char *sig, jint arg)
 {
-    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
-    jobject activity = (jobject)SDL_AndroidGetActivity();
-    jclass cls = env->GetObjectClass(activity);
+    JNIEnv *env = AndroidJni::env();
+    jclass cls = AndroidJni::activityClass();
+    if (!env || !cls)
+        return;
 
     jmethodID mid = env->GetStaticMethodID(cls, name, sig);
     if (mid)
         env->CallStaticVoidMethod(cls, mid, arg);
 
-    env->DeleteLocalRef(cls);
-    env->DeleteLocalRef(activity);
+    AndroidJni::dropPendingException(name);
 }
 
 /* Reads MainActivity.fpsOverlayEnabled so the FPS overlay streams updates only
- * while the user's "show FPS" menu toggle is switched on. */
+ * while the user's "show FPS" menu toggle is switched on. Runs once per frame
+ * on the RGSS thread, possibly inside a fiber: a field read, never a call. */
 static bool androidFpsOverlayEnabled()
 {
-    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
-    jobject activity = (jobject)SDL_AndroidGetActivity();
-    jclass cls = env->GetObjectClass(activity);
+    jclass cls = AndroidJni::activityClass();
+    if (!cls || !androidFpsField)
+        return false;
 
-    jfieldID fid = env->GetStaticFieldID(cls, "fpsOverlayEnabled", "Z");
-    jboolean enabled = fid ? env->GetStaticBooleanField(cls, fid) : JNI_FALSE;
-
-    env->DeleteLocalRef(cls);
-    env->DeleteLocalRef(activity);
-    return enabled == JNI_TRUE;
+    JNIEnv *env = AndroidJni::env();
+    return env && env->GetStaticBooleanField(cls, androidFpsField) == JNI_TRUE;
 }
 #endif
 
@@ -916,6 +977,10 @@ void EventThread::notifyFrame()
 #endif
 
 #ifdef __ANDROID__
+    /* Whatever call into Java failed since the last frame must not take a
+     * later one down with it (see util/android-jni.h). */
+    AndroidJni::dropPendingException("frame");
+
     /* The Java overlay only wants FPS streams while the menu "show FPS"
      * toggle is on (MainActivity.fpsOverlayEnabled); still honour native
      * FPS tracking (printFPS/displayFPS) too. */
